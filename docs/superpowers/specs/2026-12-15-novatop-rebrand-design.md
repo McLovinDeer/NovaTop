@@ -101,7 +101,7 @@ README 保留构建、功能、安装和开发信息，并增加“Based on NeoH
 
 本期支持提供 `AGXDeviceUserClient` 的 Apple Silicon macOS。直接通过 IOKit 遍历 IORegistry，不在应用中调用 `ioreg` 或 `powermetrics` 子进程，不要求 `sudo`，不安装特权 Helper，也不修改系统设置。其他平台及不支持该数据源的 Mac 保持原有行为，无数据时返回 `None`。
 
-选择该方案是因为本机只读探针已经确认无需提权即可读取 `IORegistryEntryID`、`IOUserClientCreator` 和 `AppUsage[].accumulatedGPUTime`。两次约 1 秒的采样能够得到合理且随时间变化的进程 GPU 时间占比，证明该私有但本机可读的数据源满足目标。
+选择该方案是因为本机只读探针已经确认无需提权即可从注册表属性读取 `IORegistryEntryID`、`IOUserClientCreator` 和 `AppUsage[].accumulatedGPUTime`，无需 `IOServiceOpen`、`IOConnectCallStructMethod` 或私有 selector。两次约 1 秒的采样能够得到合理且随时间变化的进程 GPU 时间占比，证明该私有但本机可读的数据源满足目标。
 
 ### 9.2 采集与数据结构
 
@@ -124,7 +124,7 @@ client_delta_ns = current_gpu_time_ns - previous_gpu_time_ns
 process_gpu_usage = sum(valid client_delta_ns) / elapsed_wall_time_ns * 100
 ```
 
-- 第一次刷新、客户端首次出现或进程身份尚未建立时只记录基线，结果为 `None`，前端显示“—”。
+- 第一次刷新、客户端首次出现或进程身份尚未建立时只记录基线，结果为 `None`，前端显示“—”。若已有客户端的 `AppUsage` 计数器集合发生变化，也重建该客户端基线并跳过本次百分比，避免把新增计数器的历史累计值计为当前使用率。
 - 计数器回退、PID 与上一基线不一致、客户端结构不完整或 elapsed 为零时，丢弃对应差值并更新可用基线，不产生负数或异常峰值。
 - 客户端退出后清理其旧基线；同一进程其余有效客户端仍可贡献本次差值。没有有效基线或没有可用客户端的进程不保留陈旧百分比。
 - 写回进程时继续通过现有 `(pid, start_time)` 身份校验关联当前进程；PID 复用或启动时间变化时不得沿用旧进程的 GPU 数据。
@@ -137,7 +137,7 @@ IOKit iterator、service 和 CoreFoundation 属性对象必须按所有权规则
 
 ### 9.5 测试与验收
 
-纯差值计算单元测试至少覆盖：首次采样、正常差值、同 PID 多客户端汇总、重复客户端去重、新客户端历史计数不计入峰值、客户端退出、计数回退、PID 复用、零 elapsed 和缺失属性。
+纯差值计算单元测试至少覆盖：首次采样、正常差值、同 PID 多客户端汇总、重复客户端去重、新客户端历史计数不计入峰值、已有客户端新增计数器时重建基线、客户端退出、计数回退、PID 复用、零 elapsed 和缺失属性。
 
 macOS 本机验收执行两次以上真实采样，确认无需管理员权限，GPU 列能从“—”转为合理数值，排序和过滤可用，进程退出后无陈旧值；使用一个可产生持续 GPU 负载的应用观察数值变化。探针结果只用于交叉检查量级和正负趋势，不要求与顶层设备利用率逐值相等。另做连续刷新检查，确认无明显内存增长或采集导致的刷新卡顿。
 
